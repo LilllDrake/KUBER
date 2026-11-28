@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ter-stepanyan-app-config
+data:
+  APP_OWNER: "ter-stepanyan"
+  app.conf: |
+    max_notes_per_user=100
+    enable_weather_api=true
+    maintenance_mode=false
+    owner=ter-stepanyan

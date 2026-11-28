@@ -32,9 +32,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.optimized
-    # container_name убран для масштабирования!
+    # container_name убран для масштабирования
     ports:
-      - "${APP_PORT}"  # порт внутри контейнера = ваш APP_PORT; хостовый порт Docker назначит случайно
+      - "${APP_PORT}"  # порт внутри контейнера = APP_PORT; хостовый порт Docker назначит случайно
     environment:
       APP_OWNER: ${APP_OWNER}
       APP_SECRET: ${APP_SECRET}

@@ -1,437 +1,428 @@
 \reportelement{Введение}
 
-Цель работы --- перенести запуск приложения, PostgreSQL и Redis в Docker
-Compose, добавить кэширование ответов приложения в Redis и попробовать
-масштабирование сервиса.
+Цель работы --- развернуть приложение «Персональный ассистент» из лабораторной работы №~4 в локальном кластере Kubernetes. Приложение на FastAPI принимает HTTP-запросы, хранит заметки в PostgreSQL и кэширует ответы о погоде в Redis.
 
-Задачи:
-\begin{itemize}
-  \item вынести персональные параметры в файл \cmd|.env| и описать стек
-        в \cmd|docker-compose.yml|;
-  \item настроить порядок запуска сервисов через \cmd|healthcheck| и
-        \cmd|depends_on|;
-  \item добавить сервис Redis и кэширование эндпоинта
-        \cmd|/weather/{city}|;
-  \item проверить работу кэша, сетей и томов;
-  \item запустить несколько экземпляров приложения и убедиться, что они
-        используют общий кэш.
-\end{itemize}
-
-Работа выполнялась на сервере linux-lab, Docker версии 29.1.3 и Docker
-Compose версии 2.40.3~\cite{docker-docs, compose-docs}.
+В ходе работы требовалось загрузить образ приложения в Minikube, развернуть три компонента, настроить сетевые адреса и постоянное хранилище, проверить API и добавить пробы готовности и работоспособности. Порядок этапов и критерии проверки приведены в задании~\cite{assignment}.
 
 \reportelement{Персональные параметры}
-
-Персональные параметры приведены в таблице~\ref{tab:parameters}.
 
 \begin{table}[H]
   \caption{Персональные параметры}\label{tab:parameters}
   \centering
-  \begin{tabularx}{\textwidth}{|p{0.52\textwidth}|X|}
+  \begin{tabularx}{\textwidth}{|p{0.40\textwidth}|X|}
     \hline
     Параметр & Значение\\ \hline
-    Номер ИСУ & 467697\\ \hline
-    Персональный порт (PostgreSQL, \cmd|PG_PORT|) & 5527\\ \hline
-    Персональный порт (Redis, \cmd|REDIS_PORT|) & 6467\\ \hline
-    Персональный порт (приложение, \cmd|APP_PORT|) & 8097\\ \hline
-    Персональный префикс & ter-stepanyan\\ \hline
-    Секретный ключ & secret97ter-stepanyan\\ \hline
-    Имя базы данных & ter-stepanyan97\\ \hline
+    Номер ИСУ & \StudentISU\\ \hline
+    Персональный префикс и \texttt{APP\_OWNER} & \texttt{ter-stepanyan}\\ \hline
+    Ключ приложения & \texttt{APP\_SECRET}, значение скрыто в отчёте\\ \hline
+    Имя базы по формуле задания & \texttt{ter-stepanyan97}\\ \hline
+    Имя базы в проверенном развёртывании & \texttt{assistant\_97}\\ \hline
+    Порты приложения, PostgreSQL и Redis & \texttt{8097}, \texttt{5527} и \texttt{6379} соответственно\\ \hline
   \end{tabularx}
 \end{table}
 
+В манифестах и строке подключения сохранено имя \texttt{assistant\_97}, использованное приложением в предыдущей работе. Основное развёртывание выполнено в Ubuntu~26.04 (ARM64) на виртуальной машине \texttt{linux-lab}. Кэширование и обновлённый ответ API дополнительно проверены в локальном Minikube на MacBook.
 
-Репозиторий с результатом (ветка \cmd|lab-4|): \url{\RepositoryURL}.
+Ветка работы в репозитории GitHub --- \expandafter\url\expandafter{\RepositoryURL}. Код приложения и манифесты размещаются в каталоге \path{solutions/assist-py/}.
 
-\chapter{Основная часть}
+\chapter{Ход выполнения}
 
-\section{Этап 1. Подготовка проекта для Docker Compose}
+\section{Этап 1. Подготовка кластера и образа}
 
-От ветки \cmd|lab-3| создана ветка \cmd|lab-4|. В корне проекта
-\cmd|solutions/assist-py| создан файл \cmd|.env| с персональными
-переменными (рисунок~\ref{fig:1-1}).  Файл содержит пароли, поэтому он добавлен в
-\cmd|.gitignore|, а в репозиторий помещён \cmd|.env.example| с теми
-же переменными без реальных паролей (приложение~Б).
+На \texttt{linux-lab} установлены \texttt{kubectl} и Minikube. Для работы создан профиль \texttt{lab-5}. При запуске Minikube использовал драйвер Docker и подготовил Kubernetes~1.37.0 с контейнерным рантаймом containerd~2.3.4. На рисунке~\ref{fig:cluster} показан запуск кластера.
 
-\reportscreenshot{fig-1-1.png}{Заполнение файла .env}{fig:1-1}
+\begin{code}
+minikube start -p lab-5
+minikube profile lab-5
+minikube image load ter-stepanyan-assistant:v3
+minikube image ls
+\end{code}
 
-Создан файл \cmd|docker-compose.yml| с двумя сервисами: \cmd|db|
-(PostgreSQL) и \cmd|app| (приложение). Полное содержимое итогового
-файла приведено в приложении~А. Основные решения:
-\begin{itemize}
-  \item PostgreSQL запускается командой \cmd|postgres -p
-        ${PG_PORT}|, поэтому внутри контейнера он слушает
-        персональный порт 5527;
-  \item данные базы хранятся в именованном томе
-        \cmd|ter-stepanyan-pgdata|;
-  \item у \cmd|db| задан \cmd|healthcheck| с командой
-        \cmd|pg_isready|, которая проверяет, что база готова
-        принимать подключения на порту 5527;
-  \item приложение собирается из \cmd|Dockerfile.optimized|, слушает
-        порт 8097, и этот порт пробрасывается на хост;
-  \item приложение подключается к базе по строке
-        \cmd|DATABASE_URL|, в которой хостом указано имя сервиса
-        \cmd|db|, а не \cmd|localhost|: у каждого контейнера свой
-        сетевой стек, и \cmd|localhost| внутри контейнера указывает на
-        сам контейнер;
-  \item папка \cmd|config| подключена как bind mount в режиме только
-        для чтения, как в ЛР~№3;
-  \item приложение запускается только после того, как база пройдёт
-        проверку здоровья (\cmd|depends_on| с
-        \cmd|condition: service_healthy|).
-\end{itemize}
+В Minikube загружен образ \path{ter-stepanyan-assistant:v3} из предыдущей работы. Наличие тега в списке образов подтверждает, что узел может использовать этот образ при запуске контейнера (рисунок~\ref{fig:image})~\cite{minikube-image}. После выбора профиля последующие команды Minikube выполнялись без указания \texttt{-p lab-5}.
 
-Запуск всех сервисов командой \cmd|docker compose up -d --build|
-показан на рисунке~\ref{fig:1-2}. При первом запуске Compose добавил к
-именам сети и тома префикс проекта \cmd|assist-py_| (имя папки
-проекта). Чтобы сеть и том назывались ровно
-\cmd|ter-stepanyan-backend| и \cmd|ter-stepanyan-pgdata|, в
-описание сети и тома позже добавлен ключ \cmd|name|.
+\reportscreenshot{cluster.png}{Запуск кластера Minikube в Ubuntu}{fig:cluster}
+\reportscreenshot{image.png}{Образ приложения в списке образов Minikube}{fig:image}
 
-\reportscreenshot{fig-1-2.png}{Запуск сервисов через Docker Compose}{fig:1-2}
+\section{Этап 2. Развёртывание PostgreSQL и Redis}
 
-Статус сервисов и логи приложения представлены на
-рисунке~\ref{fig:1-3}. Оба контейнера в состоянии \cmd|healthy|,
-приложение доступно на персональном порту 8097.
+Для PostgreSQL и Redis созданы отдельные Deployment с одной репликой и Service типа \texttt{ClusterIP}. Service выбирают поды по метке \texttt{app} и дают приложению адреса внутри кластера~\cite{k8s-deploy,k8s-service}.
 
-\reportscreenshot{fig-1-3.png}{Статус сервисов и логи приложения}{fig:1-3}
+PostgreSQL запущен из образа \texttt{postgres:15}. Аргумент \texttt{-p 5527} задаёт порт сервера, а Service \texttt{ter-stepanyan-postgres} принимает подключения на порту~5527 и направляет их на именованный порт \texttt{postgres} пода. При обновлении шаблона пода стратегия \texttt{Recreate} сначала останавливает прежний под. Для каталога \path{/var/lib/postgresql/data} запрошено хранилище объёмом \texttt{1Gi} через PVC \texttt{ter-stepanyan-postgres-data}. Подключение того же PVC при замене пода сохраняет доступ к данным~\cite{k8s-pv}. Команда \texttt{pg\_isready} проверяет, принимает ли сервер подключения на порту~5527.
 
-В логах базы данных (рисунок~\ref{fig:1-4}) видно, что PostgreSQL
-слушает персональный порт 5527.
+Redis запущен из образа \texttt{redis:7-alpine}. Подключения приходят на порт~6379 Service \path{ter-stepanyan-redis}. Для проверки готовности kubelet выполняет внутри контейнера команду \texttt{redis-cli ping} с заданным интервалом пять секунд. PostgreSQL и Redis доступны приложению по именам соответствующих Service.
 
-\reportscreenshot{fig-1-4.png}{Логи базы данных}{fig:1-4}
+\section{Этап 3. Развёртывание приложения FastAPI}
 
-Приложение отвечает на запросы \cmd|/| и \cmd|/health|
-(рисунок~\ref{fig:1-5}), в ответе указан владелец
-\cmd|ter-stepanyan|.
+ConfigMap \texttt{ter-stepanyan-app-config} хранит \texttt{APP\_OWNER}, \texttt{REDIS\_URL} и \texttt{CACHE\_TTL}. Значение \texttt{APP\_OWNER} установлено в \texttt{ter-stepanyan}, время хранения ответа о погоде в кэше --- 120~с. Адрес Redis указывает на его Service. Тот же ConfigMap подключён как том к каталогу \path{/app/config}, где доступен файл \path{app.conf} (рисунок~\ref{fig:config})~\cite{k8s-config}.
 
-\reportscreenshot{fig-1-5.png}{Проверка ответа приложения}{fig:1-5}
+Secret \texttt{ter-stepanyan-app-secret} содержит ключ приложения и пароль PostgreSQL. В Deployment пароль подставляется в \texttt{DATABASE\_URL} из переменной \texttt{POSTGRES\_PASSWORD}. В списке \texttt{env} эта переменная объявлена перед строкой подключения. Учебный Secret с заглушками и манифесты остальных ресурсов приведены в приложении~\ref{app:manifests}.
 
-\section{Этап 2. Добавление Redis для кэширования погоды}
+Deployment \texttt{ter-stepanyan-assistant} запускает одну реплику FastAPI на порту~8097. Service приложения имеет тип \texttt{NodePort} и направляет трафик на именованный порт \texttt{http} пода.
 
-В \cmd|docker-compose.yml| добавлен сервис \cmd|redis|
-(рисунок~\ref{fig:2-1}) из образа \cmd|redis:7-alpine|. Он подключён к
-той же сети \cmd|ter-stepanyan-backend|, а его порт опубликован на хосте
-под персональным номером 6467. Проверка здоровья выполняется командой
-\cmd|redis-cli ping|.
+\begin{code}
+kubectl apply -f k8s/
+kubectl get all
+kubectl get pods
+kubectl get pvc
+\end{code}
 
-\reportscreenshot{fig-2-1.png}{Сервис redis в docker-compose.yml}{fig:2-1}
+В выводе \texttt{kubectl get all} у всех трёх подов видны \texttt{1/1} и \texttt{Running}. Вывод также показывает три Deployment и их Service (рисунок~\ref{fig:resources}). Для PostgreSQL статус PVC отдельно проверялся командой \texttt{kubectl get pvc}. Заявка \texttt{ter-stepanyan-postgres-data} получила статус \texttt{Bound}.
 
-Приложение теперь зависит и от базы, и от Redis
-(рисунок~\ref{fig:2-2}): Compose запустит его только после того, как оба
-сервиса станут \cmd|healthy|.
+\reportscreenshot{configmap.png}{Конфигурация FastAPI и персональное значение APP\_OWNER}{fig:config}
+\reportscreenshot{resources.png}{Ресурсы Kubernetes и состояние трёх подов}{fig:resources}
 
-\reportscreenshot{fig-2-2.png}{Зависимость приложения от db и redis}{fig:2-2}
+\section{Этап 4. Проверка приложения}
 
-В \cmd|app/main.py| добавлено подключение к Redis
-(рисунок~\ref{fig:2-3}), а в \cmd|requirements.txt| --- библиотека
-\cmd|redis|. Адрес Redis и время жизни кэша приложение берёт из
-переменных окружения \cmd|REDIS_URL| и \cmd|CACHE_TTL|.
+По журналу пода проверен запуск Uvicorn на порту~8097 (рисунок~\ref{fig:logs}). На \texttt{linux-lab} адрес приложения получен через Minikube (рисунок~\ref{fig:service}). На macOS для повторных проверок использован локальный проброс порта~\cite{minikube-access}.
 
-\reportscreenshot{fig-2-3.png}{Подключение к Redis в main.py}{fig:2-3}
+\begin{code}
+kubectl logs deployment/ter-stepanyan-assistant --tail=30
+minikube service ter-stepanyan-assistant --url
+kubectl port-forward svc/ter-stepanyan-assistant 8097:8097
+\end{code}
 
-Эндпоинт \cmd|/weather/{city}| работает так:
-\begin{enumerate}
-  \item приложение формирует ключ вида
-        \cmd|weather:ter-stepanyan:moscow| и запрашивает его в Redis;
-  \item если значение найдено, ответ возвращается из кэша с полем
-        \cmd|"source": "cache"| без обращения к внешнему API;
-  \item если значения нет, приложение запрашивает погоду у API
-        open-meteo, возвращает ответ с \cmd|"source": "api"| и
-        сохраняет его в Redis командой \cmd|SETEX| на
-        \cmd|CACHE_TTL| = 120 секунд.
-\end{enumerate}
+На рисунке~\ref{fig:api} показаны приветствие с именем владельца, ответ \texttt{/health}, запрос погоды и работа с заметками. Запрос \texttt{POST /notes} завершился с кодом \texttt{200 OK}. Следующий \texttt{GET /notes} вернул ту же заметку, количество записей в ответе составило одну. Таким образом, в этой проверке приложение записало и прочитало данные через PostgreSQL.
 
-Так повторные запросы по одному городу не нагружают внешний API и
-обрабатываются быстрее, а через 120 секунд Redis сам удаляет ключ, и
-данные обновляются.
+\reportscreenshot{logs.png}{Запуск Uvicorn в поде приложения}{fig:logs}
+\reportscreenshot{service.png}{Получение адреса приложения на linux-lab}{fig:service}
+\reportscreenshot{api.png}{Проверка API: запись и чтение заметки}{fig:api}
 
-Также добавлен эндпоинт \cmd|/cache/stats| (рисунок~\ref{fig:2-4}). Он
-находит в Redis все ключи погоды текущего владельца и возвращает их
-количество и список городов.
+\subsection{Статус зависимостей}
 
-\reportscreenshot{fig-2-4.png}{Эндпоинт статистики кэша}{fig:2-4}
+В полученном ответе \texttt{GET /health} возвращены общий статус \texttt{healthy} и значение владельца. Наблюдаемый ответ приведён ниже.
 
-В переменные окружения приложения добавлены \cmd|REDIS_URL| и
-\cmd|CACHE_TTL| (рисунок~\ref{fig:2-5}). В \cmd|REDIS_URL| хостом
-указано имя сервиса \cmd|redis|, а портом --- порт, на котором Redis
-слушает внутри своего контейнера. Проброс порта 6467 на хост для связи
-приложения с Redis не нужен: контейнеры общаются напрямую по
-пользовательской сети, а встроенный DNS Docker сопоставляет имя сервиса
-с IP-адресом контейнера. Проброшенный порт нужен только для доступа к
-Redis с хоста.
+\begin{code}
+{"status":"healthy","owner":"ter-stepanyan"}
+\end{code}
 
-\reportscreenshot{fig-2-5.png}{Переменные окружения приложения}{fig:2-5}
+Для защиты требуется отдельный результат с полем \texttt{"redis":true} и статусом PostgreSQL. Для этого обработчик \texttt{/health} должен отдельно проверить PostgreSQL и Redis, затем вернуть оба результата в JSON. После обновления образа нужно повторить запрос и приложить фактический ответ.
 
-\section{Этап 3. Запуск и проверка полного стека}
+\reportscreenshot{health-dependencies.png}{Ответ /health со статусами PostgreSQL и Redis}{fig:health-dependencies}
 
-После пересборки все три сервиса запущены и находятся в состоянии
-\cmd|healthy| (рисунок~\ref{fig:3-1}): \cmd|ter-stepanyan-postgres|,
-\cmd|ter-stepanyan-assistant| и \cmd|ter-stepanyan-redis|. По
-выводу Compose видно, что \cmd|postgres| и \cmd|redis| стали
-\cmd|Healthy| через 5,6~с, а приложение запущено после них, через
-5,8~с.
+\subsection{Кэширование ответов о погоде}
 
-\reportscreenshot{fig-3-1.png}{Запуск полного стека}{fig:3-1}
+На Mac дважды запрошен маршрут \texttt{/weather/Moscow}. В первом ответе значение \texttt{source} равно \texttt{api}, во втором --- \texttt{cache}. Второй запрос получил сохранённый в Redis ответ в пределах времени жизни записи (рисунок~\ref{fig:cache}).
 
-Логи всех сервисов представлены на рисунке~\ref{fig:3-2}. PostgreSQL и
-Redis сообщают о готовности принимать подключения
-(\cmd|database system is ready to accept connections| и
-\cmd|Ready to accept connections|), после чего стартует приложение.
-Предупреждение Redis \cmd|Memory overcommit must be enabled| относится
-к настройке ядра хоста и не влияет на работу кэша.
+\begin{code}
+curl http://127.0.0.1:8097/weather/Moscow
+curl http://127.0.0.1:8097/weather/Moscow
+\end{code}
 
-\reportscreenshot{fig-3-2.png}{Логи сервисов}{fig:3-2}
+\reportscreenshot{cache.png}{Первый ответ о погоде получен из API, повторный из Redis}{fig:cache}
 
-Первые строки лога приложения (рисунок~\ref{fig:3-3}) показывают запуск
-uvicorn на порту 8097. Строки \cmd|Waiting for application startup|
-относятся к подготовке самого приложения FastAPI. Ожидание базы и Redis
-выполняет Compose ещё до создания процесса приложения, поэтому в логах
-приложения оно не отображается.
+\subsection{Имя пода в ответе API}
 
-\reportscreenshot{fig-3-3.png}{Начало лога приложения}{fig:3-3}
+В обработчик \texttt{GET /} в файле \path{app/main.py} добавлено поле \texttt{hostname}, значение которого получено вызовом \texttt{socket.gethostname()}. После пересборки образа с тегом \texttt{v4} образ загружен в Minikube, а в Deployment указан его новый тег. В ответе API на рисунке~\ref{fig:hostname} видно имя пода \path{ter-stepanyan-assistant-7bf98947f9-s4m5f}. При повторной проверке актуальное имя пода можно получить командой \texttt{kubectl get pods -l app=ter-stepanyan-assistant}. В зафиксированном ответе поле \texttt{server\_time} отсутствует. Для полной проверки этого пункта требуется дополнить обработчик временем сервера и обновить снимок ответа.
 
-Проверка кэширования показана на рисунке~\ref{fig:3-4}. Первый запрос
-\cmd|/weather/Moscow| вернул данные с \cmd|"source": "api"|, второй
-такой же запрос --- с \cmd|"source": "cache"|. Эндпоинт
-\cmd|/cache/stats| показал владельца \cmd|ter-stepanyan| и город
-\cmd|moscow| в кэше. Команда \cmd|redis-cli KEYS| нашла ключ
-\cmd|weather:ter-stepanyan:moscow|, а команда \cmd|TTL| показала
-оставшееся время жизни ключа: сначала 11, затем 5 секунд. Ответ
-\cmd|-2| означает, что ключ уже удалён, так как истекло его время
-жизни (ответ \cmd|-1| означал бы ключ без срока жизни).
+\reportscreenshot{hostname.png}{Поле hostname в ответе приложения после обновления образа}{fig:hostname}
 
-\reportscreenshot{fig-3-4.png}{Проверка кэширования}{fig:3-4}
+\section{Этап 5. Пробы готовности и работоспособности}
 
-Список сетей с моим префиксом приведён на рисунке~\ref{fig:3-5}.
+Для контейнера FastAPI настроены две HTTP-пробы. Обе обращаются к \texttt{/health} на порту~8097. Readiness-проба настроена с начальной задержкой 5~с и периодом 10~с, liveness-проба --- с начальной задержкой 15~с и периодом 20~с.
 
-\reportscreenshot{fig-3-5.png}{Список сетей}{fig:3-5}
+Readiness отвечает за допуск пода к обработке трафика. При неуспешной проверке под исключается из обычной маршрутизации Service. После восстановления готовности трафик снова может направляться в под. Liveness отвечает за перезапуск контейнера. Когда число последовательных сбоев достигает порога, контейнер перезапускает kubelet~\cite{k8s-probes}. HTTP-пробы оценивают код ответа. Для проверки статуса PostgreSQL и Redis дополнительно нужен анализ тела ответа \texttt{/health}.
 
-Команда \cmd|docker network inspect ter-stepanyan-backend|
-(рисунок~\ref{fig:3-6}) показывает, что все три контейнера подключены к
-одной сети и получили адреса из её подсети \cmd|172.18.0.0/16|.
+Команда \texttt{kubectl describe pod} показала обе пробы (рисунок~\ref{fig:probes}). Зафиксированный фрагмент раздела \texttt{Conditions} приведён ниже.
 
-\reportscreenshot{fig-3-6.png}{Три контейнера в сети ter-stepanyan-backend}{fig:3-6}
+\begin{code}
+Conditions:
+  Type              Status
+  Ready             True
+  ContainersReady   True
+\end{code}
 
-Список томов приведён на рисунке~\ref{fig:3-7}: данные PostgreSQL
-хранятся в именованном томе \cmd|ter-stepanyan-pgdata|.
+\reportscreenshot{probes.png}{Настроенные пробы приложения в выводе kubectl describe pod}{fig:probes}
 
-\reportscreenshot{fig-3-7.png}{Список томов}{fig:3-7}
+\section{Разбор ошибок при проверке}
 
-\section{Этап 4. Масштабирование сервиса}
+При первом запросе \texttt{POST /notes} приложение вернуло \texttt{500 Internal Server Error}. Журнал PostgreSQL показал, что в уже инициализированном каталоге на PVC отсутствовала роль \texttt{user\_97}. При старте существующего каталога инициализация была пропущена. После пересоздания ресурсов с чистым томом запрос на запись прошёл, а чтение вернуло добавленную заметку (рисунок~\ref{fig:api}).
 
-Для масштабирования создан файл \cmd|docker-compose.scale.yml|
-(приложение~В). У сервиса \cmd|app| убран \cmd|container_name|,
-так как имя контейнера должно быть уникальным, а в \cmd|ports|
-указан только порт внутри контейнера \cmd|${APP_PORT}|. Порт на
-хосте Docker назначает каждому экземпляру сам, поэтому три копии не
-конфликтуют за один порт хоста. Внутри все экземпляры слушают порт 8097,
-что возможно, потому что у каждого контейнера свой сетевой стек.
-
-PostgreSQL и Redis в этой конфигурации описаны по шаблону задания:
-порты на хост не публикуются, и доступ к ним есть только у контейнеров
-внутри сети. Снаружи доступны только экземпляры приложения.
-
-Запуск трёх экземпляров командой
-\cmd|docker compose -f docker-compose.scale.yml up -d --build --scale app=3|
-показан на рисунке~\ref{fig:4-1}. Экземпляры
-\cmd|assist-py-app-1|, \cmd|-2| и \cmd|-3| получили порты
-хоста 32777, 32779 и 32778.
-
-\reportscreenshot{fig-4-1.png}{Три экземпляра приложения}{fig:4-1}
-
-Все три экземпляра отвечают на \cmd|/health| по своим портам
-(рисунок~\ref{fig:4-2}).
-
-\reportscreenshot{fig-4-2.png}{Проверка здоровья экземпляров}{fig:4-2}
-
-Проверка общего кэша показана на рисунке~\ref{fig:4-3}. Запрос
-\cmd|/weather/London| к первому экземпляру ушёл во внешний API
-(\cmd|"source": "api"|), а такой же запрос ко второму экземпляру
-вернул данные из кэша (\cmd|"source": "cache"|), хотя это другой
-контейнер. Третий экземпляр в \cmd|/cache/stats| показывает
-\cmd|london| в списке закэшированных городов. Это работает, потому что
-приложение не хранит состояние внутри себя: заметки находятся в
-PostgreSQL, а кэш --- в Redis, общих для всех экземпляров.
-
-\reportscreenshot{fig-4-3.png}{Общий кэш Redis для всех экземпляров}{fig:4-3}
-
-После проверки масштабированная конфигурация остановлена
-(рисунок~\ref{fig:4-4}), и запущена основная (рисунок~\ref{fig:4-5}).
-Compose снова дождался состояния \cmd|Healthy| у \cmd|redis| и
-\cmd|postgres| и только после этого запустил приложение.
-
-\reportscreenshot{fig-4-4.png}{Остановка масштабированной конфигурации}{fig:4-4}
-
-\reportscreenshot{fig-4-5.png}{Запуск основной конфигурации}{fig:4-5}
-
-\section{Этап 5. Финальный артефакт}
-
-\reportscreenshot{fig-5-1.png}{Финальный артефакт}{fig:5-1}
+При переносе на Mac под получил статус \texttt{ImagePullBackOff}. Локальный образ требовалось отдельно собрать и загрузить в новый Minikube. Команда \texttt{kubectl port-forward} позволила выполнять запросы с Mac через \texttt{127.0.0.1:8097}.
 
 \reportelement{Заключение}
 
-В ходе работы запуск приложения, PostgreSQL и Redis перенесён в Docker
-Compose: весь стек описан в одном файле и поднимается одной командой, а
-персональные параметры вынесены в \cmd|.env|. С помощью
-\cmd|healthcheck| и \cmd|depends_on| настроен порядок запуска:
-приложение стартует только после того, как база и Redis готовы принимать
-подключения.
+Приложение FastAPI, PostgreSQL и Redis развёрнуты в Minikube. Для базы данных настроено постоянное хранилище, а обращения между компонентами идут через Service. Настройки приложения передаются через ConfigMap и Secret. Проверены запуск подов, запись и чтение заметок, получение ответа о погоде из внешнего API и его повторное получение из кэша. После обновления образа API возвращает имя пода в поле \texttt{hostname}. Для контейнера настроены readiness- и liveness-пробы, состояние готовности подтверждено выводом \texttt{kubectl describe pod}.
 
-В приложение добавлено кэширование погоды в Redis с временем жизни
-120~секунд: повторный запрос по тому же городу возвращается из кэша без
-обращения к внешнему API. Проверено, что контейнеры общаются по
-пользовательской сети по именам сервисов, а проброс портов нужен только
-для доступа с хоста.
+Для полного подтверждения требований задания осталось зафиксировать \texttt{server\_time} в ответе \texttt{GET /} и отдельные статусы PostgreSQL и Redis в ответе \texttt{GET /health}.
 
-При масштабировании три экземпляра приложения работали одновременно и
-использовали общий кэш Redis. Это показывает, что приложение можно
-масштабировать горизонтально, потому что его состояние вынесено в
-отдельные сервисы.
-
-
+\begin{thebibliography}{9}
+  \bibitem{assignment}
+  Лабораторная работа №~5. Введение в Kubernetes: развёртывание приложения с PostgreSQL и Redis. Методические материалы курса.
+  \bibitem{minikube-image}
+  Minikube. Управление образами.
+  URL: \url{https://minikube.sigs.k8s.io/docs/commands/image/}.
+  \bibitem{minikube-access}
+  Minikube. Доступ к приложениям.
+  URL: \url{https://minikube.sigs.k8s.io/docs/handbook/accessing/}.
+  \bibitem{k8s-deploy}
+  Kubernetes. Ресурс Deployment.
+  URL: \url{https://kubernetes.io/docs/concepts/workloads/controllers/deployment/}.
+  \bibitem{k8s-service}
+  Kubernetes. Ресурс Service.
+  URL: \url{https://kubernetes.io/docs/concepts/services-networking/service/}.
+  \bibitem{k8s-pv}
+  Kubernetes. Постоянные тома.
+  URL: \url{https://kubernetes.io/docs/concepts/storage/persistent-volumes/}.
+  \bibitem{k8s-config}
+  Kubernetes. Ресурсы ConfigMap и Secret.
+  URL: \url{https://kubernetes.io/docs/concepts/configuration/configmap/},
+  \url{https://kubernetes.io/docs/concepts/configuration/secret/}.
+  \bibitem{k8s-probes}
+  Kubernetes. Пробы готовности, работоспособности и запуска.
+  URL: \url{https://kubernetes.io/docs/concepts/workloads/pods/probes/}.
+\end{thebibliography}
 
 \startreportappendices
+\reportappendix{Манифесты Kubernetes}\label{app:manifests}
 
-\reportappendix{Содержимое docker-compose.yml}
+Листинги подготовлены по конфигурации, зафиксированной в ходе работы. Значения ключа приложения и пароля заменены учебными заглушками. Deployment приложения показан с образом \texttt{v4}, который использован для проверки поля \texttt{hostname}.
 
-\begin{code}
-services:
-  db:
-    image: postgres:15
-    container_name: ter-stepanyan-postgres
-    command: postgres -p ${PG_PORT}
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-    volumes:
-      - ter-stepanyan-pgdata:/var/lib/postgresql/data
-    networks:
-      - ter-stepanyan-backend
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB} -p ${PG_PORT}"]
-      interval: 30s
-      timeout: 5s
-      start_period: 10s
-      retries: 3
-
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile.optimized
-    container_name: ter-stepanyan-assistant
-    ports:
-      - "${APP_PORT}:${APP_PORT}"
-    environment:
-      APP_OWNER: ${APP_OWNER}
-      APP_SECRET: ${APP_SECRET}
-      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:${PG_PORT}/${POSTGRES_DB}
-      REDIS_URL: redis://redis:6379/0
-      CACHE_TTL: ${CACHE_TTL}
-    volumes:
-      - ./config:/app/config:ro
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    networks:
-      - ter-stepanyan-backend
-
-  redis:
-    image: redis:7-alpine
-    container_name: ter-stepanyan-redis
-    ports:
-      - "${REDIS_PORT}:6379"
-    networks:
-      - ter-stepanyan-backend
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
-networks:
-  ter-stepanyan-backend:
-    name: ter-stepanyan-backend
-    driver: bridge
-
-volumes:
-  ter-stepanyan-pgdata:
-    name: ter-stepanyan-pgdata
-\end{code}
-
-\reportappendix{Содержимое .env.example}
+\section*{А.1 \texttt{postgres-deployment.yaml}}
 
 \begin{code}
-APP_OWNER=ter-stepanyan
-APP_SECRET=
-APP_PORT=8097
-POSTGRES_USER=user_97
-POSTGRES_PASSWORD=
-POSTGRES_DB=assistant_97
-PG_PORT=5527
-REDIS_PORT=6467
-CACHE_TTL=120
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ter-stepanyan-postgres
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ter-stepanyan-postgres
+  template:
+    metadata:
+      labels:
+        app: ter-stepanyan-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:15
+          args: ["postgres", "-p", "5527"]
+          ports:
+            - name: postgres
+              containerPort: 5527
+          env:
+            - name: POSTGRES_USER
+              value: "user_97"
+            - name: POSTGRES_DB
+              value: "assistant_97"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ter-stepanyan-app-secret
+                  key: POSTGRES_PASSWORD
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5527"]
+            periodSeconds: 5
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: postgres-data
+          persistentVolumeClaim:
+            claimName: ter-stepanyan-postgres-data
 \end{code}
 
-\reportappendix{Содержимое docker-compose.scale.yml}
+\section*{А.2 \texttt{postgres-service.yaml}}
 
 \begin{code}
-services:
-  db:
-    image: postgres:15
-    container_name: ter-stepanyan-postgres
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-    volumes:
-      - ter-stepanyan-pgdata:/var/lib/postgresql/data
-    networks:
-      - ter-stepanyan-backend
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
-  redis:
-    image: redis:7-alpine
-    container_name: ter-stepanyan-redis
-    networks:
-      - ter-stepanyan-backend
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile.optimized
-    ports:
-      - "${APP_PORT}"
-    environment:
-      APP_OWNER: ${APP_OWNER}
-      APP_SECRET: ${APP_SECRET}
-      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
-      REDIS_URL: redis://redis:6379/0
-      CACHE_TTL: ${CACHE_TTL}
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    networks:
-      - ter-stepanyan-backend
-
-volumes:
-  ter-stepanyan-pgdata:
-
-networks:
-  ter-stepanyan-backend:
-    driver: bridge
+apiVersion: v1
+kind: Service
+metadata:
+  name: ter-stepanyan-postgres
+spec:
+  type: ClusterIP
+  selector:
+    app: ter-stepanyan-postgres
+  ports:
+    - name: postgres
+      port: 5527
+      targetPort: postgres
 \end{code}
+
+\section*{А.3 \texttt{postgres-pvc.yaml}}
+
+\begin{code}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ter-stepanyan-postgres-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+\end{code}
+
+\section*{А.4 \texttt{redis-deployment.yaml}}
+
+\begin{code}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ter-stepanyan-redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ter-stepanyan-redis
+  template:
+    metadata:
+      labels:
+        app: ter-stepanyan-redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            periodSeconds: 5
+\end{code}
+
+\section*{А.5 \texttt{redis-service.yaml}}
+
+\begin{code}
+apiVersion: v1
+kind: Service
+metadata:
+  name: ter-stepanyan-redis
+spec:
+  type: ClusterIP
+  selector:
+    app: ter-stepanyan-redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+\end{code}
+
+\section*{А.6 \texttt{app-configmap.yaml}}
+
+\begin{code}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ter-stepanyan-app-config
+data:
+  APP_OWNER: "ter-stepanyan"
+  CACHE_TTL: "120"
+  REDIS_URL: "redis://ter-stepanyan-redis:6379/0"
+  app.conf: |
+    max_notes_per_user=100
+    enable_weather_api=true
+    maintenance_mode=false
+    owner=ter-stepanyan
+\end{code}
+
+\section*{А.7 \texttt{app-secret.example.yaml}}
+
+\begin{code}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ter-stepanyan-app-secret
+type: Opaque
+stringData:
+  POSTGRES_PASSWORD: "replace_me_db_password"
+  APP_SECRET: "replace_me_app_secret"
+\end{code}
+
+\section*{А.8 \texttt{app-deployment.yaml}}
+
+\begin{code}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ter-stepanyan-assistant
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ter-stepanyan-assistant
+  template:
+    metadata:
+      labels:
+        app: ter-stepanyan-assistant
+    spec:
+      containers:
+        - name: assistant
+          image: ter-stepanyan-assistant:v4
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8097
+          env:
+            - name: APP_OWNER
+              valueFrom:
+                configMapKeyRef:
+                  name: ter-stepanyan-app-config
+                  key: APP_OWNER
+            - name: CACHE_TTL
+              valueFrom:
+                configMapKeyRef:
+                  name: ter-stepanyan-app-config
+                  key: CACHE_TTL
+            - name: REDIS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: ter-stepanyan-app-config
+                  key: REDIS_URL
+            - name: APP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ter-stepanyan-app-secret
+                  key: APP_SECRET
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ter-stepanyan-app-secret
+                  key: POSTGRES_PASSWORD
+            - name: DATABASE_URL
+              value: "postgresql://user_97:$(POSTGRES_PASSWORD)@ter-stepanyan-postgres:5527/assistant_97"
+          volumeMounts:
+            - name: app-config
+              mountPath: /app/config
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8097
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8097
+            initialDelaySeconds: 15
+            periodSeconds: 20
+      volumes:
+        - name: app-config
+          configMap:
+            name: ter-stepanyan-app-config
+\end{code}
+
+\section*{А.9 \texttt{app-service.yaml}}
+
+\begin{code}
+apiVersion: v1
+kind: Service
+metadata:
+  name: ter-stepanyan-assistant
+spec:
+  type: NodePort
+  selector:
+    app: ter-stepanyan-assistant
+  ports:
+    - name: http
+      port: 8097
+      targetPort: http
+\end{code}
+

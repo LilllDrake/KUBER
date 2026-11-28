@@ -5,6 +5,7 @@ import json
 import httpx
 import psycopg
 import redis
+import socket
 
 app = FastAPI(title="Personal Assistant")
 
@@ -34,6 +35,7 @@ def db():
 async def root():
     return {
         "message": f"👋 Привет, {OWNER}!",
+        "hostname": socket.gethostname(),
         "service": "personal-assistant",
         "version": "1.0",
         "endpoints": ["/me", "/notes", "/weather/{city}", "/secret/{key}"],

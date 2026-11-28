@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: ter-stepanyan-postgres # принадлежит сервису
+spec: # настрйоки объекта указанного в кайнд
+  type: ClusterIP
+  selector: # ищем поды с такой меткой
+    app: ter-stepanyan-postgres
+  ports:
+    - name: postgres # имя порта сервиса
+      port: 5527 # порт сервиса
+      targetPort: postgres # ссылается на порт с таким именем 
+
+# подлюкчение происходит к сервису, так как айпи пода при пересоздании может изменяться, а у сервиса оно статичное
+# поэтому при поделючении ter-stepanyan-postgres оно перенаправляется на под

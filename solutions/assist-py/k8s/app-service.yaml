@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: ter-stepanyan-assistant
+spec:
+  type: NodePort
+  selector:
+    app: ter-stepanyan-assistant
+  ports:
+    - name: http
+      port: 8097
+      targetPort: http
+
+# 

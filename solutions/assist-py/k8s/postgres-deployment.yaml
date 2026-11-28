@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ter-stepanyan-postgres # имя деплоимента
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate # остановит старый под - создаст новый, срабатывает при обновлении шаблона пода
+  selector:
+    matchLabels:
+      app: ter-stepanyan-postgres
+  template:
+    metadata:
+      labels:
+        app: ter-stepanyan-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:15
+          args: ["postgres", "-p", "5527"]
+          ports:
+            - name: postgres # сервис может сослаться на него через таргетпорт, имя позволяет выбрать номер порта внутри пода
+              containerPort: 5527 # не публикует порт на айпи ноды, порт внутри пода
+          env:
+            - name: POSTGRES_USER
+              value: "user_97"
+            - name: POSTGRES_DB
+              value: "assistant_97"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ter-stepanyan-app-secret
+                  key: POSTGRES_PASSWORD
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-p", "5527"]
+            periodSeconds: 5
+          volumeMounts: # подключает том
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+      volumes: # объявляет том
+        - name: postgres-data
+          persistentVolumeClaim:
+            claimName: ter-stepanyan-postgres-data

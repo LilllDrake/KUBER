@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ter-stepanyan-assistant
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ter-stepanyan-assistant
+  template:
+    metadata:
+      labels:
+        app: ter-stepanyan-assistant
+    spec:
+      containers:
+        - name: assistant
+          image: ter-stepanyan-assistant:v4
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8097
+          env:
+            - name: APP_OWNER
+              valueFrom:
+                configMapKeyRef:
+                  name: ter-stepanyan-app-config
+                  key: APP_OWNER
+            - name: CACHE_TTL
+              value: "120"
+            - name: REDIS_URL
+              value: "redis://ter-stepanyan-redis:6379/0"
+            - name: DATABASE_URL
+              value: "postgresql://user_97:$(POSTGRES_PASSWORD)@ter-stepanyan-postgres:5527/assistant_97"
+            - name: APP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ter-stepanyan-app-secret
+                  key: APP_SECRET
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ter-stepanyan-app-secret
+                  key: POSTGRES_PASSWORD
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8097
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8097
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            
+          volumeMounts:
+            - name: app-config
+              mountPath: /app/config
+              readOnly: true
+      volumes:
+        - name: app-config
+          configMap:
+            name: ter-stepanyan-app-config
+            items:
+              - key: app.conf
+                path: app.conf
